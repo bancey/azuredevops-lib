@@ -8,7 +8,7 @@ This library provides battle-tested, parameterized YAML templates for Azure DevO
 
 - **Infrastructure as Code (IaC)**: Terraform planning, applying, and state management with Azure backend
 - **Configuration Management**: Ansible playbook execution with Azure Key Vault integration
-- **Network Operations**: Host connectivity checks and VPN connections via Twingate
+- **Network Operations**: Host connectivity checks and private network access via OpenZiti or Twingate
 - **CI/CD Integration**: GitHub authentication and automated workflow integration
 - **Image Building**: Packer-based image creation workflows
 
@@ -119,6 +119,15 @@ steps:
     parameters:
       # Packer-specific parameters
 
+  # OpenZiti tunnel, from an enrolled identity JSON kept in Key Vault
+  - template: steps/ziti-connect.yaml@azuredevops-lib
+    parameters:
+      keyVaultName: my-vault
+      identitySecretName: My-Ziti-Identity
+      serviceConnection: my-azure-service-connection
+      tunnelVersion: "1.22.1"
+      readinessHosts: [host.example.internal]
+
   # Twingate VPN connection
   - template: steps/twingate-connect.yaml@azuredevops-lib
     parameters:
@@ -134,7 +143,7 @@ steps:
 
 ### Stages
 - `stages/terraform.yaml` - Complete Terraform workflow (plan/apply/destroy)
-- `stages/check-hosts-online.yaml` - Multi-host connectivity verification
+- `stages/check-hosts-online.yaml` - Multi-host connectivity verification, through Twingate or OpenZiti (`tunnel`)
 
 ### Jobs
 - `jobs/hosts-online-precheck.yaml` - Pre-deployment host availability check
@@ -144,6 +153,7 @@ steps:
 - `steps/ansible.yaml` - Ansible playbook execution with secret management
 - `steps/gh-auth.yaml` - GitHub App authentication
 - `steps/packer.yaml` - Packer image building
+- `steps/ziti-connect.yaml` - OpenZiti tunnel (`ziti-edge-tunnel`) from an enrolled identity in Key Vault
 - `steps/twingate-connect.yaml` - Twingate VPN connection
 - `steps/check-host-online.yaml` - Single host connectivity check
 - `steps/check-hosts-online.yaml` - Multiple host connectivity check

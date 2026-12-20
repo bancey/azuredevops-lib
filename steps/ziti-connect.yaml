@@ -1,0 +1,94 @@
+parameters:
+  - name: keyVaultName
+    displayName: The name of the Azure KeyVault that holds the OpenZiti identity.
+    type: string
+  - name: identitySecretName
+    displayName: >-
+      The name of the secret within the Azure KeyVault holding an enrolled OpenZiti identity (the
+      JSON file `ziti edge enroll` writes), not the enrollment JWT.
+    type: string
+  - name: serviceConnection
+    displayName: The service connection to use to authenticate to Azure CLI.
+    type: string
+  - name: tunnelVersion
+    displayName: >-
+      The ziti-edge-tunnel package version to install, e.g. 1.22.1. Empty installs the latest.
+    type: string
+    default: ""
+  - name: readinessHosts
+    displayName: >-
+      Hostnames intercepted by a service the identity can dial. The step waits until each resolves
+      to a tunnel address, so later steps don't start before the services are loaded.
+    type: object
+    default: []
+  - name: readinessTimeoutSeconds
+    displayName: How long to wait for each readiness host.
+    type: number
+    default: 120
+  - name: continueOnError
+    displayName: Carry on with the job if the tunnel can't connect (the job is marked partially succeeded).
+    type: boolean
+    default: false
+  - name: aptRepo
+    displayName: The OpenZiti apt repository.
+    type: string
+    default: https://packages.openziti.org/zitipax-openziti-deb-stable
+  - name: aptKey
+    displayName: The OpenZiti apt repository signing key.
+    type: string
+    default: https://get.openziti.io/tun/package-repos.gpg
+  - name: aptSuite
+    displayName: >-
+      The apt suite holding ziti-edge-tunnel. Only jammy is published, and OpenZiti's own Ubuntu
+      installer uses it for every newer release.
+    type: string
+    default: jammy
+
+steps:
+  - checkout: self
+    submodules: true
+  - task: AzureCLI@2
+    displayName: OpenZiti Setup
+    continueOnError: ${{ parameters.continueOnError }}
+    inputs:
+      azureSubscription: ${{ parameters.serviceConnection }}
+      scriptType: "bash"
+      scriptLocation: "inlineScript"
+      inlineScript: |
+        set -euo pipefail
+
+        curl -sSLf "${{ parameters.aptKey }}" | sudo gpg --dearmor --yes --output /usr/share/keyrings/openziti.gpg
+        echo "deb [signed-by=/usr/share/keyrings/openziti.gpg] ${{ parameters.aptRepo }} ${{ parameters.aptSuite }} main" \
+          | sudo tee /etc/apt/sources.list.d/openziti.list >/dev/null
+        sudo apt-get update -qq
+        package=ziti-edge-tunnel
+        if [ -n "${{ parameters.tunnelVersion }}" ]; then
+          package="ziti-edge-tunnel=${{ parameters.tunnelVersion }}"
+        fi
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$package"
+
+        # The service loads every identity in this directory, as the user that owns it
+        identity_dir=/opt/openziti/etc/identities
+        identity="$(mktemp)"
+        trap 'rm -f "$identity"' EXIT
+        az keyvault secret download --name "${{ parameters.identitySecretName }}" --vault-name "${{ parameters.keyVaultName }}" --file "$identity" --overwrite
+        sudo install -m 0600 -o "$(stat -c %U "$identity_dir")" -g "$(stat -c %G "$identity_dir")" "$identity" "$identity_dir/pipeline.json"
+        sudo systemctl restart ziti-edge-tunnel
+        sudo systemctl is-active ziti-edge-tunnel
+
+        # Intercepted names resolve to the tunnel's DNS range (100.64.0.0/10 by default) once the
+        # identity has authenticated and its services are loaded
+        for host in ${{ join(' ', parameters.readinessHosts) }}; do
+          echo "Waiting for $host to resolve through the tunnel"
+          deadline=$((SECONDS + ${{ parameters.readinessTimeoutSeconds }}))
+          until getent ahostsv4 "$host" | awk '{print $1}' | grep -qE '^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.'; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "##vso[task.logissue type=error]$host did not resolve through the tunnel"
+              sudo journalctl -u ziti-edge-tunnel --no-pager -n 50 || true
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "$host -> $(getent ahostsv4 "$host" | awk 'NR==1{print $1}')"
+        done
+        sudo ziti-edge-tunnel tunnel_status 2>/dev/null | jq '[.Data.Identities[]? | {Name, Active, Services: ([.Services[]?.Name] | length)}]' || true
