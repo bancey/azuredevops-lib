@@ -61,9 +61,31 @@ steps:
               ansible-galaxy install -r $REQUIREMENTS_FILE
             fi
 
-            ansible-playbook ${{ parameters.verbosity }} --syntax-check --inventory $(System.DefaultWorkingDirectory)/ansible/hosts.yaml ${{ parameters.playbook }} --extra-vars "$EXTRA_VARS"
-            ansible-playbook ${{ parameters.verbosity }} --check --inventory $(System.DefaultWorkingDirectory)/ansible/hosts.yaml ${{ parameters.playbook }} --extra-vars "$EXTRA_VARS"
+            # Split on commas (the list may span lines), then trim whitespace and matching surrounding quotes
+            PLAYBOOK_LIST=()
+            mapfile -d ',' -t ENTRIES < <(printf '%s' "$PLAYBOOKS")
+            for ENTRY in "${ENTRIES[@]}"; do
+              ENTRY="${ENTRY#"${ENTRY%%[![:space:]]*}"}"
+              ENTRY="${ENTRY%"${ENTRY##*[![:space:]]}"}"
+              if [[ "$ENTRY" == \"*\" || "$ENTRY" == \'*\' ]]; then
+                ENTRY="${ENTRY:1:-1}"
+              fi
+              [ -n "$ENTRY" ] && PLAYBOOK_LIST+=("$ENTRY")
+            done
+
+            if [ "${#PLAYBOOK_LIST[@]}" -eq 0 ]; then
+              echo "##vso[task.logissue type=error]No playbook paths found in the playbook parameter"
+              exit 1
+            fi
+
+            for PLAYBOOK in "${PLAYBOOK_LIST[@]}"; do
+              echo "Checking playbook: $PLAYBOOK"
+              ansible-playbook ${{ parameters.verbosity }} --syntax-check --inventory $(System.DefaultWorkingDirectory)/ansible/hosts.yaml "$PLAYBOOK" --extra-vars "$EXTRA_VARS" || exit 1
+              ansible-playbook ${{ parameters.verbosity }} --check --inventory $(System.DefaultWorkingDirectory)/ansible/hosts.yaml "$PLAYBOOK" --extra-vars "$EXTRA_VARS" || exit 1
+            done
           workingDirectory: $(System.DefaultWorkingDirectory)/ansible
+        env:
+          PLAYBOOKS: ${{ parameters.playbook }}
   - ? ${{ if and(ne(parameters.playbook, ''), eq(variables['Build.SourceBranch'], 'refs/heads/main')) }}
     : - task: AzureCLI@2
         displayName: Run Ansible Playbook
@@ -82,5 +104,27 @@ steps:
               ansible-galaxy install -r $REQUIREMENTS_FILE
             fi
 
-            ansible-playbook ${{ parameters.verbosity }} --inventory $(System.DefaultWorkingDirectory)/ansible/hosts.yaml ${{ parameters.playbook }} --extra-vars "$EXTRA_VARS"
+            # Split on commas (the list may span lines), then trim whitespace and matching surrounding quotes
+            PLAYBOOK_LIST=()
+            mapfile -d ',' -t ENTRIES < <(printf '%s' "$PLAYBOOKS")
+            for ENTRY in "${ENTRIES[@]}"; do
+              ENTRY="${ENTRY#"${ENTRY%%[![:space:]]*}"}"
+              ENTRY="${ENTRY%"${ENTRY##*[![:space:]]}"}"
+              if [[ "$ENTRY" == \"*\" || "$ENTRY" == \'*\' ]]; then
+                ENTRY="${ENTRY:1:-1}"
+              fi
+              [ -n "$ENTRY" ] && PLAYBOOK_LIST+=("$ENTRY")
+            done
+
+            if [ "${#PLAYBOOK_LIST[@]}" -eq 0 ]; then
+              echo "##vso[task.logissue type=error]No playbook paths found in the playbook parameter"
+              exit 1
+            fi
+
+            for PLAYBOOK in "${PLAYBOOK_LIST[@]}"; do
+              echo "Running playbook: $PLAYBOOK"
+              ansible-playbook ${{ parameters.verbosity }} --inventory $(System.DefaultWorkingDirectory)/ansible/hosts.yaml "$PLAYBOOK" --extra-vars "$EXTRA_VARS" || exit 1
+            done
           workingDirectory: $(System.DefaultWorkingDirectory)/ansible
+        env:
+          PLAYBOOKS: ${{ parameters.playbook }}

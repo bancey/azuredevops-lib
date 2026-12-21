@@ -67,7 +67,7 @@ Execute Ansible playbooks with secure credential management:
 steps:
   - template: steps/ansible.yaml@azuredevops-lib
     parameters:
-      playbook: playbooks/configure-servers.yml
+      playbook: playbooks/configure-servers.yml # or comma separated: a.yml,b.yml
       verbosity: -vvv
       requirementsFile: requirements.yml
       keyVaultName: my-keyvault
