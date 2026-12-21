@@ -18,9 +18,9 @@ parameters:
   - name: readinessHosts
     displayName: >-
       Hostnames intercepted by a service the identity can dial. The step waits until each resolves
-      to a tunnel address, so later steps don't start before the services are loaded.
+      to a tunnel address, which only happens once the identity has authenticated and its services
+      are loaded. At least one is required: the service being active proves neither.
     type: object
-    default: []
   - name: readinessTimeoutSeconds
     displayName: How long to wait for each readiness host.
     type: number
@@ -57,6 +57,12 @@ steps:
       inlineScript: |
         set -euo pipefail
 
+        readiness_hosts="${{ join(' ', parameters.readinessHosts) }}"
+        if [ -z "$readiness_hosts" ]; then
+          echo "##vso[task.logissue type=error]readinessHosts needs at least one hostname the identity can dial"
+          exit 1
+        fi
+
         curl -sSLf "${{ parameters.aptKey }}" | sudo gpg --dearmor --yes --output /usr/share/keyrings/openziti.gpg
         echo "deb [signed-by=/usr/share/keyrings/openziti.gpg] ${{ parameters.aptRepo }} ${{ parameters.aptSuite }} main" \
           | sudo tee /etc/apt/sources.list.d/openziti.list >/dev/null
@@ -67,18 +73,19 @@ steps:
         fi
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$package"
 
-        # The service loads every identity in this directory, as the user that owns it
+        # The service loads every identity in this directory. It runs as ziti while the directory is
+        # root:ziti, so the file gets the owner and mode the package gives identities (ziti, 0660).
         identity_dir=/opt/openziti/etc/identities
         identity="$(mktemp)"
         trap 'rm -f "$identity"' EXIT
         az keyvault secret download --name "${{ parameters.identitySecretName }}" --vault-name "${{ parameters.keyVaultName }}" --file "$identity" --overwrite
-        sudo install -m 0600 -o "$(stat -c %U "$identity_dir")" -g "$(stat -c %G "$identity_dir")" "$identity" "$identity_dir/pipeline.json"
+        sudo install -m 0660 -o ziti -g ziti "$identity" "$identity_dir/pipeline.json"
         sudo systemctl restart ziti-edge-tunnel
         sudo systemctl is-active ziti-edge-tunnel
 
         # Intercepted names resolve to the tunnel's DNS range (100.64.0.0/10 by default) once the
         # identity has authenticated and its services are loaded
-        for host in ${{ join(' ', parameters.readinessHosts) }}; do
+        for host in $readiness_hosts; do
           echo "Waiting for $host to resolve through the tunnel"
           deadline=$((SECONDS + ${{ parameters.readinessTimeoutSeconds }}))
           until getent ahostsv4 "$host" | awk '{print $1}' | grep -qE '^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.'; do

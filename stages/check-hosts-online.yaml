@@ -34,7 +34,7 @@ parameters:
     type: string
     default: ""
   - name: zitiReadinessHosts
-    displayName: OpenZiti only. Intercepted hostnames to wait for before checking the hosts (see steps/ziti-connect.yaml).
+    displayName: OpenZiti only, and required for it. Intercepted hostnames to wait for before checking the hosts (see steps/ziti-connect.yaml).
     type: object
     default: []
   - name: serviceConnection
